@@ -31,7 +31,19 @@ BasePath     = "/cosma8/data/dp004/colibre/Runs/"   ; SnapBase = "colibre_"
 #BoxDir       = ["L025_m6/"]                         ; RunDir   = "THERMAL_AGN_m6/" ; snap = 127
 BoxDir       = ["L025_m7/"]                         ; RunDir   = "THERMAL_AGN_m7/" ; snap = 127
 
-DoBound      = False # Use only bound particles (True) or all particles within an aperture (False)?
+# --- Runtime overrides of the defaults above (e.g. for SLURM arrays):
+#     python Calculate_Bar_Region.py --box L200_m6 --run THERMAL_AGN_m6 --snap 127
+import argparse
+parser = argparse.ArgumentParser()
+parser.add_argument("--box",  type=str, default=None, help=f"box directory (default: {BoxDir[0].rstrip('/')})")
+parser.add_argument("--run",  type=str, default=None, help=f"run directory (default: {RunDir.rstrip('/')})")
+parser.add_argument("--snap", type=int, default=snap, help=f"snapshot number (default: {snap})")
+args   = parser.parse_args()
+if args.box is not None: BoxDir = [args.box.rstrip('/') + '/']
+if args.run is not None: RunDir = args.run.rstrip('/') + '/'
+snap   = args.snap
+
+DoBound     = False # Use only bound particles (True) or all particles within an aperture (False)?
 rname        = "Stars_Mproj_Bar_Prof_"
 wname        = "Stars_Mproj_Bar_Region_"
 
