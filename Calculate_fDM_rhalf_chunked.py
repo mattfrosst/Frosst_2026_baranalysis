@@ -146,7 +146,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--chunk-id", type=int, default=0)
     parser.add_argument("--n-chunks", type=int, default=1)
+    # Optional overrides (e.g. from a SLURM array):
+    #   python Calculate_fDM_rhalf_chunked.py --snap 127 --box L200_m6 --run THERMAL_AGN_m6 --chunk-id 0 --n-chunks 8
+    parser.add_argument("--box",  type=str, default=None, help=f"box directory (default: {BoxDir[0].rstrip('/')})")
+    parser.add_argument("--run",  type=str, default=None, help=f"run directory (default: {RunDir.rstrip('/')})")
+    parser.add_argument("--snap", type=int, default=snap, help=f"snapshot number (default: {snap})")
     args = parser.parse_args()
+    if args.box is not None: BoxDir = [args.box.rstrip('/') + '/']
+    if args.run is not None: RunDir = args.run.rstrip('/') + '/'
+    snap = args.snap
 
     for idir, Dir in enumerate(BoxDir):
 
