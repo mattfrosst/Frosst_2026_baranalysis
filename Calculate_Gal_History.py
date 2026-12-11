@@ -17,7 +17,7 @@ warnings.filterwarnings("ignore", category=RuntimeWarning, append=1)
 # dataset names, so the post-analysis can read these files in place of Stars_Mproj_Bar_Prof_ for
 # everything except the bar measurements, which need >= 5000 star particles and are not computed here.
 #
-# Usage:  python Calculate_Gal_History.py --snap 92 [--nstar-min 100]
+# Usage:  python Calculate_Gal_History.py --box L200_m6 --run THERMAL_AGN_m6 --snap 92 [--nstar-min 50]
 # --------------------------------------------------------------------------
 
 # --- Local test path ---
@@ -56,9 +56,13 @@ def to(q, unit):
 
 # ---- Runtime arguments ----
 parser = argparse.ArgumentParser()
+parser.add_argument("--box",  type=str, default=None, help=f"box directory (default: {BoxDir[0].rstrip('/')})")
+parser.add_argument("--run",  type=str, default=None, help=f"run directory (default: {RunDir.rstrip('/')})")
 parser.add_argument("--snap", type=int, default=snap, help=f"snapshot number to analyse (default: {snap})")
 parser.add_argument("--nstar-min", type=float, default=Nstar_min, help=f"minimum star particles (default: {Nstar_min:g})")
 args      = parser.parse_args()
+if args.box is not None: BoxDir = [args.box.rstrip('/') + '/']
+if args.run is not None: RunDir = args.run.rstrip('/') + '/'
 snap      = args.snap
 Nstar_min = args.nstar_min
 
