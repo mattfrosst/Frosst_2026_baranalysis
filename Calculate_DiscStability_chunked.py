@@ -32,6 +32,12 @@ warnings.filterwarnings("ignore", category=RuntimeWarning, append=1)
 #     dark matter. Tested on L012_m6 z = 0 (14 galaxies with >= 5000 star particles): the median V_c(pot)/V_c(enclosed
 #     mass, all particles) over 0.5-5 r50 is 0.94-1.03 (median 1.01), and SOAP's V_max equals the peak of the
 #     enclosed-mass curve.
+#     SNIPSHOTS store no gas potentials: there Phi_mid is the median over the midplane STARS alone (the potential is a
+#     property of the field, not of the tracer, so this only thins the bins). Tested on L012_m6 z = 0 (14 galaxies, gas
+#     0-60 per cent of the midplane tracers): stars-only / stars+gas medians 1.000 for Vc_pot(2.2 Rd), f_disc, t_OP and
+#     Q_Rd, 16-84th percentiles within 1.5 per cent, worst single galaxy 6 per cent (t_OP, Q_Rd). Detected from the file
+#     (PartType0/Potentials); --stars-only-potential forces it on a snapshot, to test the difference. Header attribute
+#     PotentialTracers records which was used.
 #   * M_tot(r < 2.2 Rd) = 2.2 Rd V_c(2.2 Rd)^2 / G, the spherical (Keplerian) form, as Fujii+18 and Bland-Hawthorn+23
 #     define f_disc = (V_disc / V_c)^2 at 2.2 Rd.
 # The maximum mean stellar rotation velocity is also stored (vphi_stars_max), but it is NOT a good proxy for V_max:
@@ -391,7 +397,14 @@ def phys(x, unit):
     x.convert_to_physical()
     return np.asarray(x.to_value(unit), dtype=float)
 
-def load_region(Swiftfile, lo_comov, hi_comov):
+def has_gas_potentials(Swiftfile):
+    # snapshots store PartType0/Potentials, snipshots do not (star potentials are in both)
+    with h5.File(Swiftfile, 'r') as f:
+        if 'Potentials' not in f['PartType4']:
+            raise KeyError(f'{Swiftfile}: no star potentials (PartType4/Potentials); V_c cannot be measured')
+        return 'Potentials' in f['PartType0']
+
+def load_region(Swiftfile, lo_comov, hi_comov, gas_pot=True):
     region = [[lo_comov[k], hi_comov[k]] * unyt.kpc for k in range(3)]
     try:
         mask = sw.mask(Swiftfile, spatial_only=True, safe_padding=False)
@@ -402,8 +415,11 @@ def load_region(Swiftfile, lo_comov, hi_comov):
     parts = {}
     for p in ('stars', 'gas'):
         g = getattr(data, p)
-        d = dict(x=phys(g.coordinates, 'kpc'), v=phys(g.velocities, 'km/s'), m=phys(g.masses, 'Msun'),
-                 phi=phys(g.potentials, 'km**2/s**2'))
+        d = dict(x=phys(g.coordinates, 'kpc'), v=phys(g.velocities, 'km/s'), m=phys(g.masses, 'Msun'))
+        if p == 'stars' or gas_pot:
+            d['phi'] = phys(g.potentials, 'km**2/s**2')
+        else:                       # NaN: measure_galaxy drops non-finite potentials from the midplane median
+            d['phi'] = np.full(len(d['m']), np.nan)
         if p == 'gas':
             d['T'] = phys(g.temperatures, 'K')
         parts[p] = d
@@ -426,8 +442,8 @@ def measure_particles(parts, halo_list):
     return results
 
 def measure_region(task):
-    (Swiftfile, lo_comov, hi_comov, halo_list) = task
-    parts = load_region(Swiftfile, lo_comov, hi_comov)
+    (Swiftfile, lo_comov, hi_comov, halo_list, gas_pot) = task
+    parts = load_region(Swiftfile, lo_comov, hi_comov, gas_pot)
     n_loaded = sum(len(parts[p]['m']) for p in parts)
     return measure_particles(parts, halo_list), n_loaded, peak_mem_gb()
 
@@ -454,6 +470,8 @@ if __name__ == "__main__":
     parser.add_argument("--n-chunks", type=int, default=1)
     parser.add_argument("--box",  type=str, default=None, help=f"volume and resolution, e.g. L025_m7 (default: {BoxDir[0].rstrip('/')})")
     parser.add_argument("--run",  type=str, default=None, help="run directory (default: THERMAL_AGN_<resolution of --box>)")
+    parser.add_argument("--stars-only-potential", action="store_true",
+                        help="V_c from the star potentials only, even if gas potentials exist (snipshot test on a snapshot)")
     args = parser.parse_args()
     if args.box is not None: BoxDir = [args.box.rstrip('/') + '/']
     if args.run is not None:
@@ -468,6 +486,9 @@ if __name__ == "__main__":
         Swiftfile = BasePath+Dir+RunDir+"snapshots/"+SnapBase+ext4+"/colibre_"+ext4+".hdf5"
         soap_file = BasePath+Dir+RunDir+"SOAP-HBT/halo_properties_"+ext4+".hdf5"
 
+        gas_pot = has_gas_potentials(Swiftfile) and not args.stars_only_potential
+        pot_tracers = 'stars+gas' if gas_pot else 'stars'
+        print(f'Snapshot file: {Swiftfile}\n  V_c from the midplane potential of: {pot_tracers}')
         print('SOAP file: ', soap_file)
         soap = sw.load(soap_file)
         Nstar_subhalo = soap.bound_subhalo.number_of_star_particles
@@ -530,9 +551,9 @@ if __name__ == "__main__":
         tasks = []
         for idx, halo_list in cell_groups.items():
             lo = np.array(idx) * cell_size
-            tasks.append((Swiftfile, lo, lo + cell_size, halo_list))
+            tasks.append((Swiftfile, lo, lo + cell_size, halo_list, gas_pot))
         for i in pass2:
-            tasks.append((Swiftfile, c_comov[i] - r_comov[i], c_comov[i] + r_comov[i], [entry(i)]))
+            tasks.append((Swiftfile, c_comov[i] - r_comov[i], c_comov[i] + r_comov[i], [entry(i)], gas_pot))
         tasks.sort(key=lambda t: -len(t[3]))
         print(f'  {len(cell_groups)} cell reads + {len(pass2)} single-galaxy reads')
 
@@ -587,6 +608,7 @@ if __name__ == "__main__":
                              R_FIT_LO=R_FIT_LO, R_FIT_HI=R_FIT_HI, CIRC_MIN=CIRC_MIN, T_COLD_K=T_COLD,
                              VMAX_RANGE=VMAX_RANGE, G_KPC=G_KPC).items():
                 grp0.attrs[k] = v
+            grp0.attrs['PotentialTracers'] = pot_tracers
             grp0.attrs['description'] = (
                 'Disc-stability properties following Frosst, Obreschkow & Ludlow (2026, MNRAS 547, stag363), from star '
                 'and gas particles within R_SPH_FAC*r50 of input_halos.halo_centre, in the frame of the '
