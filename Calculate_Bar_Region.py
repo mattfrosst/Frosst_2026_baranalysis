@@ -38,12 +38,14 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--box",  type=str, default=None, help=f"box directory (default: {BoxDir[0].rstrip('/')})")
 parser.add_argument("--run",  type=str, default=None, help=f"run directory (default: {RunDir.rstrip('/')})")
 parser.add_argument("--snap", type=int, default=snap, help=f"snapshot number (default: {snap})")
+parser.add_argument("--base-path", type=str, default=BasePath, help="directory of the runs")
+parser.add_argument("--out-path",  type=str, default="/cosma8/data/do019/dc-fros1/Frosst_2026_Outputs/", help="directory of the outputs")
 args   = parser.parse_args()
+BasePath, OutPath = os.path.join(args.base_path, ''), os.path.join(args.out_path, '')
 if args.box is not None: BoxDir = [args.box.rstrip('/') + '/']
 if args.run is not None: RunDir = args.run.rstrip('/') + '/'
 snap   = args.snap
 
-DoBound     = False # Use only bound particles (True) or all particles within an aperture (False)?
 rname        = "Stars_Mproj_Bar_Prof_"
 wname        = "Stars_Mproj_Bar_Region_"
 
@@ -71,7 +73,7 @@ for     idir,  Dir  in enumerate(BoxDir):
     
     # --- Read pre-calculated profiles from hdf5
     #fn = BasePath+Dir[:-1]+"_OutPuts/"+RunDir+rname+ext3+".hdf5"
-    fn = "/cosma8/data/do019/dc-fros1/Frosst_2026_Outputs/"+BoxDir[0]+RunDir+rname+ext3+".hdf5"
+    fn = OutPath+Dir+RunDir+rname+ext3+".hdf5"
     print('\n Reading:',fn)
     data  = h5.File(fn, "r")
     Header   = data["Header"];
@@ -90,12 +92,15 @@ for     idir,  Dir  in enumerate(BoxDir):
     R1_prof   = Profiles["R1_prof_stars"]
     A2_prof   = Profiles["A2_prof_stars"]
     Phi2_prof = Profiles["Phi2_prof_stars"]
+    A1_prof   = Profiles["A1_prof_stars"]
+    bin_edges = Profiles["xbin_linear"][:]
 
     # --- Write bar region data
     nBar_galaxies     = np.zeros((len(lhalo)));
     isbarred_galaxies = np.zeros((len(lhalo)));
     maxA2_galaxies    = np.zeros((len(lhalo)));
     b0_galaxies   = np.zeros((len(lhalo))); b1_galaxies   = np.zeros((len(lhalo)))
+    A1max_galaxies = np.zeros((len(lhalo))); Rpeak_galaxies = np.zeros((len(lhalo)))
     R0_galaxies   = np.zeros((len(lhalo))); R1_galaxies   = np.zeros((len(lhalo)))
     
     # ---------------------------
@@ -105,7 +110,8 @@ for     idir,  Dir  in enumerate(BoxDir):
     for ihalo, lh in enumerate(lhalo):
         if np.any(nB[ihalo]):
             nBar, b0, b1, R0Bar, R1Bar, maxA2Bar, isbarred = findBarRegion(nB[ihalo], R0_prof[ihalo], R1_prof[ihalo], A2_prof[ihalo], Phi2_prof[ihalo],
-                                                                           minA2Bar=0.2, maxDPhi2=15.0, minDexBar=0.15, minNumBar=200)
+                                                                           minA2Bar=0.2, maxDPhi2=15.0, minDexBar=0.15, minNumBar=200,
+                                                                           minBinStars=50, bin_edges=bin_edges)
             print(ihalo, "Inner and outer index: ", b0, b1)
             print(ihalo, "Inner and outer Rbar: ", R0Bar, R1Bar)
             print(ihalo, "A2max: ", maxA2Bar)
@@ -117,13 +123,18 @@ for     idir,  Dir  in enumerate(BoxDir):
             R1_galaxies[ihalo]       = R1Bar;
             maxA2_galaxies[ihalo]    = maxA2Bar;
             isbarred_galaxies[ihalo] = isbarred;
+            if isbarred:
+                # lopsidedness, and where A2 peaks, within the bar region
+                A1max_galaxies[ihalo] = np.nanmax(A1_prof[ihalo][b0:b1+1])
+                ipeak                 = b0 + np.nanargmax(A2_prof[ihalo][b0:b1+1])
+                Rpeak_galaxies[ihalo] = 0.5*(R0_prof[ihalo][ipeak] + R1_prof[ihalo][ipeak])
 
     # -----------------------------------------------
     #    Write the bar region properties to hdf5
     # -----------------------------------------------
     
     #fn = BasePath+Dir[:-1]+"_OutPuts/"+RunDir+wname+ext3+".hdf5"                                # Local path
-    fn = "/cosma8/data/do019/dc-fros1/Frosst_2026_Outputs/"+BoxDir[0]+RunDir+wname+ext3+".hdf5" #COSMA path
+    fn = OutPath+Dir+RunDir+wname+ext3+".hdf5" #COSMA path
     print('\n Writing to:',fn)
 
     output  = h5.File(fn, "w") # Might want to just write this back to the original file? Risky.
@@ -140,6 +151,8 @@ for     idir,  Dir  in enumerate(BoxDir):
     dset    = grp1.create_dataset('R0Bar_value',    data = R0_galaxies,       dtype = 'float')
     dset    = grp1.create_dataset('R1Bar_value',    data = R1_galaxies,       dtype = 'float')
     dset    = grp1.create_dataset('maxA2_value',    data = maxA2_galaxies,    dtype = 'float')
+    dset    = grp1.create_dataset('maxA1_value',    data = A1max_galaxies,    dtype = 'float') # max A1 in the bar region
+    dset    = grp1.create_dataset('RpeakA2_value',  data = Rpeak_galaxies,    dtype = 'float') # radius of the A2 peak [r50]
 
     output.close()
 

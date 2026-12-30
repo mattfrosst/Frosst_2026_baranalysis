@@ -1,5 +1,5 @@
 from   Frosst_2026_fourieranalysis  import *
-from   periodic_kdtree              import PeriodicCKDTree
+from   bar_particles                import *
 from   colibre_utility              import *
 import numpy                        as     np
 import scipy                        as     scipy
@@ -31,7 +31,7 @@ BasePath     = "/cosma8/data/dp004/colibre/Runs/"   ; SnapBase = "colibre_"
 #BoxDir       = ["L025_m6/"]                         ; RunDir   = "THERMAL_AGN_m6/" ; snap = 127
 BoxDir       = ["L025_m7/"]                         ; RunDir   = "THERMAL_AGN_m7/" ; snap = 127
 
-DoBound      = False # Use only bound particles (True) or all particles within an aperture (False)?
+# The particle selection (bound or all) is read from the Bar_Prof file, so it always matches it.
 VERBOSE      = False # print a line per galaxy per snapshot sub-file (millions of lines for L200: keep off on COSMA)
 fname        = "Stars_Mproj_Bar_Prof_"
 rname        = "Stars_Mproj_Bar_Region_"
@@ -48,7 +48,11 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--box",  type=str, default=None, help=f"box directory (default: {BoxDir[0].rstrip('/')})")
 parser.add_argument("--run",  type=str, default=None, help=f"run directory (default: {RunDir.rstrip('/')})")
 parser.add_argument("--snap", type=int, default=snap, help=f"snapshot number (default: {snap})")
+parser.add_argument("--membership", type=str, default=None, help="SOAP membership files, with {snap} and {i}, if not in SOAP-HBT/membership_<snap>/")
+parser.add_argument("--base-path", type=str, default=BasePath, help="directory of the runs")
+parser.add_argument("--out-path",  type=str, default="/cosma8/data/do019/dc-fros1/Frosst_2026_Outputs/", help="directory of the outputs")
 args   = parser.parse_args()
+BasePath, OutPath = os.path.join(args.base_path, ''), os.path.join(args.out_path, '')
 if args.box is not None: BoxDir = [args.box.rstrip('/') + '/']
 if args.run is not None: RunDir = args.run.rstrip('/') + '/'
 snap   = args.snap
@@ -89,6 +93,7 @@ for     idir,  Dir  in enumerate(BoxDir):
     # --- HBT halo properties
     halo_centre       = soap.input_halos.halo_centre[lhalo]
     TrackId           = soap.input_halos_hbtplus.track_id[lhalo]
+    cat_index         = np.asarray(soap.input_halos.halo_catalogue_index[lhalo].value, dtype=np.int64)  # subhalo index used by the membership files
 
     # --- convert Units
     velCOM_stars.convert_to_units('km/s')          ; velCOM_stars.convert_to_physical()
@@ -98,7 +103,7 @@ for     idir,  Dir  in enumerate(BoxDir):
 
     # --- Read the selection data, i.e., only galaxies with a bar identified.
     #fn = BasePath+Dir[:-1]+"_OutPuts/"+RunDir+rname+ext3+".hdf5"
-    fn = "/cosma8/data/do019/dc-fros1/Frosst_2026_Outputs/"+BoxDir[0]+RunDir+rname+ext3+".hdf5"
+    fn = OutPath+Dir+RunDir+rname+ext3+".hdf5"
     print('\n Reading:',fn)
     data     = h5.File(fn, "r")
     HaloData = data["HaloData"];
@@ -108,6 +113,25 @@ for     idir,  Dir  in enumerate(BoxDir):
     R0bar_analysed    = HaloData["R0Bar_value"]
     R1bar_analysed    = HaloData["R1Bar_value"]
     maxA2_analysed    = HaloData["maxA2_value"]
+    maxA1_analysed    = HaloData["maxA1_value"]
+    RpeakA2_analysed  = HaloData["RpeakA2_value"]
+
+    # --- Particle selection used for the profiles
+    with h5.File(OutPath+Dir+RunDir+fname+ext3+".hdf5", "r") as prof:
+        DoBound       = bool(prof["Header/DoBound"][()])
+        for tid in (TrackId_analysed[:], prof["HaloData/TrackId"][:]):
+            if not np.array_equal(tid, np.asarray(TrackId.value)):
+                raise ValueError('The Bar_Prof and Bar_Region files do not match the SOAP selection: rerun them.')
+        # star counts of the bar regions must be those of the current profiles, else the Region file is out of date
+        ncum          = np.cumsum(np.nan_to_num(prof["Profiles/nB_stars"][:]), axis=1)
+    isbar             = np.where(HaloData["isbarred"][:] > 0)[0]
+    b0, b1            = HaloData["R0Bar_index"][:][isbar], HaloData["R1Bar_index"][:][isbar]
+    nBar_prof         = ncum[isbar, b1] - np.where(b0 > 0, ncum[isbar, b0-1], 0)
+    if not np.array_equal(nBar_prof, HaloData["nBar"][:][isbar]):
+        raise ValueError('The Bar_Region file was not made from the current Bar_Prof file: rerun Calculate_Bar_Region.py.')
+    files        = snapshot_files(os.path.dirname(Swiftfile), ext4)
+    members      = membership_files(BasePath+Dir+RunDir, ext4, len(files), args.membership) if DoBound else None
+    print(f' {len(files)} snapshot sub-files | bound stars only: {DoBound}')
     
     print('- snapshot        :',snap)
     print('  Number of galaxies selected: ',len(lhalo)) 
@@ -125,6 +149,10 @@ for     idir,  Dir  in enumerate(BoxDir):
 
     # --- maximum bar strength within the bar region
     maxA2_stars      = np.zeros((len(lhalo)));
+
+    # --- maximum m = 1 amplitude in the bar region, and radius of the A2 peak
+    maxA1_stars      = np.zeros((len(lhalo)));
+    RpeakA2_stars    = np.zeros((len(lhalo)));
     
     # --- mass weighted bin edges (left, right -> R0, R1) and middle (Rm)
     R0_stars = np.zeros((len(lhalo)));
@@ -142,87 +170,46 @@ for     idir,  Dir  in enumerate(BoxDir):
     # --- statistical correlation between ψ and Ω in bar region
     Cov_stars = np.zeros((len(lhalo)));
     
-    # --- How many files do we need to look at?
-    total_files  = 0 
-    for root, _, filenames in os.walk(BasePath+Dir+RunDir+"snapshots/"+SnapBase+ext4+"/"):
-        total_files += sum(1 for f in filenames if not f.endswith('.old'))
-    total_files -= 1  # subtract the master hdf5 file
-    print('total files:', total_files)
+    # --- Snapshot information
+    meta_data    = sw.load(Swiftfile).metadata
+    ScaleFactor  = meta_data.scale_factor
+    boxsize      = meta_data.boxsize * ScaleFactor
+    boxsize.convert_to_units('kpc')
+    Rcut         = 50.
 
-    for ifile in range(total_files):
-        Swiftfile    = BasePath+Dir+RunDir+"snapshots/"+SnapBase+ext4+"/colibre_"+ext4+'.'+str(ifile)+".hdf5"
+    # --- Pattern speed of every galaxy with a bar region
+    barred = np.where(R1bar_analysed[:] > 0.1)[0]
+    ndone  = 0
+    for ihalo, pos_gal, vel_gal, mass_gal in iterate_galaxies(files, halo_centre.value, boxsize.value, Rcut, members, cat_index, wanted=barred):
+        r50     = rhalf_stars[ihalo].value
+        vel_gal = vel_gal - velCOM_stars[ihalo,:].value
 
-        print('SWIFT file:',Swiftfile)
-        data         = sw.load(Swiftfile)
-        meta_data    = data.metadata
-        ScaleFactor  = meta_data.scale_factor
-        boxsize      = meta_data.boxsize * ScaleFactor
-        cosmic_time  = meta_data.time
-        cosmic_time.convert_to_units('yr')
-        boxsize.convert_to_units('kpc')
-    
-        # --- read the relevant stellar particle data
-        pos_stars     = data.stars.coordinates           ; print(' ...read stellar coordinates')
-        mass_stars    = data.stars.masses                ; print(' ...read stellar masses')
-        vel_stars     = data.stars.velocities            ; print(' ...read stellar velocities')
-        lum_stars_z   = data.stars.luminosities.GAMA_z   ; print(' ...read GAMA z-band Luminosities')
-        lum_stars_Y   = data.stars.luminosities.GAMA_Y   ; print(' ...read GAMA Y-band Luminosities')
-        if DoBound:
-            IDs_stars = data.stars.particle_ids          ; print(' ...read stellar IDs')
-            
-        pos_stars.convert_to_units('kpc')   ; pos_stars.convert_to_physical()                                                                                 
-        mass_stars.convert_to_units('Msun') ; mass_stars.convert_to_physical()
-        vel_stars.convert_to_units('km/s') ; vel_stars.convert_to_physical()
-        
-        # Build relevant KDE trees
-        print(' \n Building particle tree...')
-        star_tree = PeriodicCKDTree(boxsize, pos_stars, leafsize=100) ; print(' Star particle tree done... \n')    
-    
-        # --- Calculate the various sizes for each galaxy of interest
-        n_done_file = 0
-        for ihalo, lh in enumerate(lhalo):
-            if VERBOSE:
-                print('Looking at galaxy ID:', TrackId[ihalo])
-            # -------------------------------------------------
-            # --- Compute Bar Profiles for KDTree particles ---
-            # -------------------------------------------------
-            Rcut        = 50.
-            lstar_tree  = np.asarray(star_tree.query_ball_point(halo_centre[ihalo,:], Rcut))
+        # --- align galaxy with z-component of AM within 50kpc
+        trans   = rotation_matrix_from_vectors(angJ_stars[ihalo,:].value, [0,0,1])   # Transformation Matrix
+        pos_gal = (trans @ pos_gal.T).T / r50                                  # norm by stellar half mass radius, units: rhalf
+        vel_gal = (trans @ vel_gal.T).T                                        # units: km/s
 
-            if (len(lstar_tree) > 0):
-                if (R1bar_analysed[ihalo] > 0.1):
-                    pos_tree   = pos_stars[lstar_tree,:].value - halo_centre[ihalo,:].value
-                    vel_tree   = vel_stars[lstar_tree,:].value - velCOM_stars[ihalo,:].value
+        # Fourier analysis on bar region
+        bar_tool = FourierMethodFast(mass_gal, pos_gal[:,0], pos_gal[:,1], vel_gal[:,0], vel_gal[:,1])
+        binOmega = bar_tool.analyseOmega(xbin_linear, R0bar_analysed[ihalo], R1bar_analysed[ihalo], tophat=True)
+        if VERBOSE:
+            print('analyseOmega', TrackId[ihalo], binOmega)
 
-                    # --- align galaxy with z-component of AM within 50kpc
-                    trans = rotation_matrix_from_vectors(angJ_stars[ihalo,:], [0,0,1])   # Transformation Matrix
-                    pos_tree = (trans @ pos_tree.T).T / rhalf_stars[ihalo].value         # One BLAS call, then norm by stellar half mass radius, units: rhalf
-                    vel_tree = (trans @ vel_tree.T).T                                    # One BLAS call, units: km/s 
-                    
-                    # Setup FourierMethodFast class
-                    bar_tool  = FourierMethodFast(mass_stars[lstar_tree], pos_tree[:,0], pos_tree[:,1], vel_tree[:,0], vel_tree[:,1])
-                    
-                    # Fourier analysis on bar region
-                    binOmega = bar_tool.analyseOmega(xbin_linear, R0bar_analysed[ihalo], R1bar_analysed[ihalo], tophat=True)
-                    n_done_file += 1
-                    if VERBOSE:
-                        print('analyseOmega', lh, binOmega)
-
-                    # --- Save data.                                               # UNITS (notes)
-                    nBar_stars[ihalo]     = binOmega[0]                            # dimensionless (particle count)
-                    maxA2_stars[ihalo]    = maxA2_analysed[ihalo]                  # dimensionless (A2 is a ratio)
-                    R0_stars[ihalo]       = binOmega[1]                            # rhalf
-                    Rm_stars[ihalo]       = binOmega[2]                            # rhalf
-                    R1_stars[ihalo]       = binOmega[3]                            # rhalf
-                    Phi2_stars[ihalo]     = binOmega[4]                            # radians
-                    Phi2err_stars[ihalo]  = binOmega[5]                            # radians
-                    Omega_stars[ihalo]    = binOmega[6] / rhalf_stars[ihalo].value # km/s/kpc
-                    Omegaerr_stars[ihalo] = binOmega[7] / rhalf_stars[ihalo].value # km/s/kpc
-                    Cov_stars[ihalo]      = binOmega[8]                            # correlation coefficient
-
-        # one line per sub-file (the per-galaxy prints above are off unless VERBOSE)
-        print(f' file {ifile+1}/{total_files}: pattern speed measured for {n_done_file} galaxies '
-              f'with stars in this file', flush=True)
+        # --- Save data.                                               # UNITS (notes)
+        nBar_stars[ihalo]     = binOmega[0]                            # dimensionless (particle count)
+        maxA2_stars[ihalo]    = maxA2_analysed[ihalo]                  # dimensionless (A2 is a ratio)
+        maxA1_stars[ihalo]    = maxA1_analysed[ihalo]                  # dimensionless (A1 is a ratio)
+        RpeakA2_stars[ihalo]  = RpeakA2_analysed[ihalo]                # rhalf
+        R0_stars[ihalo]       = binOmega[1]                            # rhalf
+        Rm_stars[ihalo]       = binOmega[2]                            # rhalf
+        R1_stars[ihalo]       = binOmega[3]                            # rhalf
+        Phi2_stars[ihalo]     = binOmega[4]                            # radians
+        Phi2err_stars[ihalo]  = binOmega[5]                            # radians
+        Omega_stars[ihalo]    = binOmega[6] / r50                      # km/s/kpc
+        Omegaerr_stars[ihalo] = binOmega[7] / r50                      # km/s/kpc
+        Cov_stars[ihalo]      = binOmega[8]                            # correlation coefficient
+        ndone += 1
+    print(f' pattern speed measured for {ndone}/{len(barred)} galaxies with a bar region', flush=True)
 
     print('nBar:',  nBar_stars)
     print('A2max:', maxA2_stars)
@@ -232,7 +219,7 @@ for     idir,  Dir  in enumerate(BoxDir):
     
     # --- Write to hdf5
     #fn = BasePath+Dir[:-1]+"_OutPuts/"+RunDir+bname+ext3+".hdf5"                  #Local path
-    fn = "/cosma8/data/do019/dc-fros1/Frosst_2026_Outputs/"+BoxDir[0]+RunDir+bname+ext3+".hdf5" #COSMA path
+    fn = OutPath+Dir+RunDir+bname+ext3+".hdf5" #COSMA path
     print('\n Writing to:',fn)
 
     output  = h5.File(fn, "w")
@@ -244,6 +231,8 @@ for     idir,  Dir  in enumerate(BoxDir):
     dset    = grp1.create_dataset('TrackId',        data = TrackId,                       dtype = 'int')
     dset    = grp1.create_dataset('nBar_stars_dimless',    data = nBar_stars,             dtype='float')
     dset    = grp1.create_dataset('maxA2_stars_dimless',   data = maxA2_stars,            dtype='float')
+    dset    = grp1.create_dataset('maxA1_stars_dimless',   data = maxA1_stars,            dtype='float')
+    dset    = grp1.create_dataset('RpeakA2_stars_rhalf',   data = RpeakA2_stars,          dtype='float')
     dset    = grp1.create_dataset('R0_stars_rhalf',        data = R0_stars,               dtype='float')
     dset    = grp1.create_dataset('Rm_stars_rhalf',        data = Rm_stars,               dtype='float')
     dset    = grp1.create_dataset('R1_stars_rhalf',        data = R1_stars,               dtype='float')

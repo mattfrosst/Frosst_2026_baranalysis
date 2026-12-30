@@ -105,10 +105,13 @@ class FourierMethodFast:
         self.mC2 = m * iRq * (x*x - y*y)      # μ cos2φ
         self.mS2 = 2.0 * m * iRq * x * y      # μ sin2φ
         self.m   = m                          # mass
+        iR       = np.sqrt(iRq)
+        self.mC1 = m * iR * x                 # μ cosφ   (m = 1: lopsidedness)
+        self.mS1 = m * iR * y                 # μ sinφ
 
     def analyseBins(self, bin_edges, tophat=True):
         """
-        Compute A2, ψ2 and uncertainties for each radial bin.
+        Compute A2, ψ2 and uncertainties, and A1, ψ1, for each radial bin.
 
         Parameters:
         -----------
@@ -120,12 +123,13 @@ class FourierMethodFast:
 
         Returns:
         --------
-        binData  : np.ndarray, shape (n_bins, 8)
+        binData  : np.ndarray, shape (n_bins, 10)
+            nB, R0, Rm, R1, A2, A2err, ψ2, ψ2err, A1, ψ1
         """
         R        = np.sqrt(self.Rq)           # actual radius, computed once
         nP       = len(self.Rq)
         n_bins   = len(bin_edges) - 1
-        binData      = np.full((n_bins, 8), np.nan)
+        binData      = np.full((n_bins, 10), np.nan)
 
         # This is arguably over complicated.
         for k in range(n_bins):
@@ -173,10 +177,15 @@ class FourierMethodFast:
                 Sd0 = float(c0_bin) * fac
                 AP2 = CS2.propagate(amplPhase2, args=(Sd0,))
 
+            # m = 1 amplitude and phase (top-hat), same normalisation as A2
+            M0 = np.sum(self.m[mask]) if self.m.ndim else self.m * nB
+            C1, S1 = np.sum(self.mC1[mask]), np.sum(self.mS1[mask])
+
             # --- save binData
             binData[k, :] = (nB, lo, np.sqrt(Rqm), hi,
                              AP2.mean(0), AP2.std_of_mean(0),
-                             AP2.mean(1), AP2.std_of_mean(1))
+                             AP2.mean(1), AP2.std_of_mean(1),
+                             np.hypot(C1, S1) / M0, atan(S1, C1))
         return binData
 
     def analyseOmega(self, bin_edges, R0_bar, R1_bar, tophat=True):
@@ -250,7 +259,8 @@ class FourierMethodFast:
                 var.corr(0, 1))
 
 def findBarRegion(nB, R0, R1, A2_prof, Phi2_prof,
-                  minA2Bar=0.2, maxDPhi2=10.0, minDexBar=0.2, minNumBar=100000):
+                  minA2Bar=0.2, maxDPhi2=10.0, minDexBar=0.2, minNumBar=100000,
+                  minBinStars=50, bin_edges=None):
     """
     Identify the bar region from precomputed binData.
 
@@ -260,15 +270,30 @@ def findBarRegion(nB, R0, R1, A2_prof, Phi2_prof,
         R0_bar, R1_bar       : float : Radii enclosing the bar region.
         maxA2Bar             : float : Bar strength in bar region, or within R1 < 5 if no bar found.
         isbarred             : int   : 1 if true, 0 if false.
+
+    minBinStars : bins with fewer stars are ignored: they can neither start nor join a bar region.
+    bin_edges   : edges of the radial bins, used for the minimum length R1/R0 >= 10**(2*minDexBar).
+                  Default: the bins of Calculate_Bar_Prof.py. (R0 and R1 are the radii of the first
+                  and last star in a bin, so a test on them depends on noise.)
     """
+    if bin_edges is None:
+        bin_edges = np.append(0, 10**np.linspace(-1, 1, 41))
+    if len(bin_edges) != len(nB) + 1:
+        raise ValueError('bin_edges does not match the profile')
+
+    # Bins with < 2 particles are NaN (radii included): count them as empty
+    nB, A2_prof, Phi2_prof = (np.nan_to_num(np.asarray(q, dtype=float)) for q in (nB, A2_prof, Phi2_prof))
+    A2_prof = np.where(nB >= minBinStars, A2_prof, 0.)
 
     # --- No bins within inner search radius ---
     inner_mask = np.where(R1 < 5)[0]
     if len(inner_mask) == 0:
         return 0, 0, 0, 0., 0., 0., 0
 
-    b0  = np.argmax(A2_prof[np.where(R1 < 5)])
-    maxA2Bar   = np.nanmax(A2_prof[np.where(R1 < 5)]);
+    # --- start from the A2 peak at R1 < 5
+    # index into the full profile: dropping bins first would shift b0 when an inner bin is empty
+    b0  = np.argmax(np.where(R1 < 5, A2_prof, -1))
+    maxA2Bar   = A2_prof[b0]
     if A2_prof[b0] < minA2Bar:
         return 0, 0, 0, 0, 0, maxA2Bar, 0
 
@@ -290,19 +315,23 @@ def findBarRegion(nB, R0, R1, A2_prof, Phi2_prof,
             b0 -= 1
             Phi2_normmin = min(Phi2_norm[b0], Phi2_normmin)
             Phi2_normmax = max(Phi2_norm[b0], Phi2_normmax)
-            w0 = width(Phi2_norm[b0-1]) if b0 > 0   and A2_prof[b0-1] > minA2 else 2
         else:
             b1 += 1
             Phi2_normmin = min(Phi2_norm[b1], Phi2_normmin)
             Phi2_normmax = max(Phi2_norm[b1], Phi2_normmax)
-            w1 = width(Phi2_norm[b1+1]) if b1+1 < N and A2_prof[b1+1] > minA2 else 2
+        # both sides: the phase range has changed, whichever side moved
+        w0 = width(Phi2_norm[b0-1]) if b0 > 0   and A2_prof[b0-1] > minA2 else 2
+        w1 = width(Phi2_norm[b1+1]) if b1+1 < N and A2_prof[b1+1] > minA2 else 2
 
     # use binData radii to determine indicies containing the bar
     R0_bar   = R0[b0]              # inner edge of first bar bin
     R1_bar   = R1[b1]              # outer edge of last bar bin
     nBar     = nB[b0:b1+1].sum()   # total particle count across bar bins
 
-    if (nBar < minNumBar) or (np.log10(R1_bar / R0_bar) < 2 * minDexBar) or (b1 <= b0):
+    # length from the bin edges (infinite if the region includes the central bin; 1e-9: rounding)
+    length   = np.log10(bin_edges[b1+1] / bin_edges[b0]) if bin_edges[b0] > 0 else np.inf
+
+    if (nBar < minNumBar) or (length < 2 * minDexBar - 1e-9) or (b1 <= b0):
         # Bar region either not identified or not within bounds
         return 0, 0, 0, 0, 0, maxA2Bar, 0
     else:
