@@ -197,7 +197,8 @@ def read_soap(soap_file):
                 centre=read('InputHalos/HaloCentre', KPC_CM, lhalo),
                 r50=read('BoundSubhalo/HalfMassRadiusStars', KPC_CM, lhalo),
                 mstar=read('ExclusiveSphere/50kpc/StellarMass', MSUN_G, lhalo),
-                angJ=s['InclusiveSphere/50kpc/AngularMomentumStars'][:][lhalo])   # direction only
+                # exclusive sphere: bound particles only (the inclusive sphere tilts the frame of satellites)
+                angJ=s['ExclusiveSphere/50kpc/AngularMomentumStars'][:][lhalo])   # direction only
 
 def read_tables(table_dir, ext3, TrackId):
     # disc flag and bar region (R0, R1 in r50) from the bar catalogues, matched by TrackId
