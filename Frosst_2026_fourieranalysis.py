@@ -336,5 +336,5 @@ def findBarRegion(nB, R0, R1, A2_prof, Phi2_prof,
         return 0, 0, 0, 0, 0, maxA2Bar, 0
     else:
         # Bar region identified and within bounds
-        maxA2Bar   = np.nanmax(A2_prof[b0:b1]);
+        maxA2Bar   = np.nanmax(A2_prof[b0:b1+1]);   # b1 is part of the bar region
         return nBar, b0, b1, R0_bar, R1_bar, maxA2Bar, 1
